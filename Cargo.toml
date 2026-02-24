@@ -2,6 +2,7 @@
 name = "webcam-layer"
 version = "0.1.0"
 edition = "2021"
+license = "MIT"
 
 [dependencies]
 iced = { version = "0.13", features = ["image", "tokio"] }
@@ -9,6 +10,8 @@ iced_layershell = "0.13"
 nokhwa = { version = "0.10", features = ["input-native"] }
 image = "0.25"
 clap = { version = "4", features = ["derive"] }
+ort = { version = "2.0.0-rc.9", features = ["ndarray"] }
+ndarray = "0.17"
 
 [patch.crates-io]
 iced_layershell = { path = "patches/iced_layershell" }
