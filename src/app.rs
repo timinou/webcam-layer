@@ -1,5 +1,7 @@
 use crate::camera::CameraThread;
-use crate::processing::process_frame;
+use crate::face_detection::face_crop;
+use crate::inference_thread::InferenceThread;
+use crate::processing::{process_frame, FeatherColor};
 use iced::event::{self, Event};
 use iced::mouse;
 use iced::widget::image;
@@ -16,11 +18,32 @@ const MIN_DIAMETER: u32 = 100;
 const MAX_DIAMETER: u32 = 600;
 const SCROLL_STEP: f32 = 20.0;
 
-#[derive(Default)]
 pub struct AppFlags {
     pub device_index: u32,
     pub diameter: u32,
-    pub feather: u32,
+    pub feather_pct: f32,
+    pub feather_color: FeatherColor,
+    pub face_detect: bool,
+    pub crop_zoom: f32,
+    pub body_feather: bool,
+}
+
+impl Default for AppFlags {
+    fn default() -> Self {
+        Self {
+            device_index: 0,
+            diameter: 200,
+            feather_pct: 8.0,
+            feather_color: FeatherColor::Black,
+            face_detect: false,
+            crop_zoom: 0.6,
+            body_feather: false,
+        }
+    }
+}
+
+fn feather_px(pct: f32, diameter: u32) -> u32 {
+    ((pct / 100.0) * diameter as f32).round() as u32
 }
 
 pub struct App {
@@ -29,7 +52,10 @@ pub struct App {
     current_handle: Option<image::Handle>,
     last_rgb: Option<::image::RgbImage>,
     diameter: u32,
-    feather: u32,
+    feather_pct: f32,
+    feather_color: FeatherColor,
+    crop_zoom: f32,
+    inference: Option<InferenceThread>,
     margin_left: i32,
     margin_top: i32,
     cursor_position: Point,
@@ -54,6 +80,12 @@ impl iced_layershell::Application for App {
         let camera = CameraThread::spawn(flags.device_index);
         let toggle_rx = spawn_socket_listener();
 
+        let inference = if flags.face_detect || flags.body_feather {
+            Some(InferenceThread::spawn(flags.face_detect, flags.body_feather))
+        } else {
+            None
+        };
+
         (
             App {
                 camera,
@@ -61,7 +93,10 @@ impl iced_layershell::Application for App {
                 current_handle: None,
                 last_rgb: None,
                 diameter: flags.diameter,
-                feather: flags.feather,
+                feather_pct: flags.feather_pct,
+                feather_color: flags.feather_color,
+                crop_zoom: flags.crop_zoom,
+                inference,
                 margin_left: 50,
                 margin_top: 50,
                 cursor_position: Point::ORIGIN,
@@ -102,7 +137,27 @@ impl iced_layershell::Application for App {
                 // Check for new camera frame
                 if self.visible {
                     if let Some(frame) = self.camera.latest_frame() {
-                        let processed = process_frame(&frame, self.diameter, self.feather);
+                        // Send frame to inference thread if active
+                        if let Some(ref inference) = self.inference {
+                            inference.send_frame(&frame);
+                        }
+
+                        // Get inference results
+                        let (crop, body_mask_data) =
+                            self.get_inference_results(&frame);
+
+                        let feather = feather_px(self.feather_pct, self.diameter);
+                        let body_mask_ref = body_mask_data
+                            .as_ref()
+                            .map(|d| (d.as_slice(), 256u32, 256u32));
+                        let processed = process_frame(
+                            &frame,
+                            self.diameter,
+                            feather,
+                            self.feather_color,
+                            crop,
+                            body_mask_ref,
+                        );
                         self.current_handle = Some(image::Handle::from_rgba(
                             self.diameter,
                             self.diameter,
@@ -159,8 +214,22 @@ impl iced_layershell::Application for App {
                     if new_diameter != self.diameter {
                         self.diameter = new_diameter;
                         // Reprocess current frame at new size
-                        if let Some(ref rgb) = self.last_rgb {
-                            let processed = process_frame(rgb, self.diameter, self.feather);
+                        if let Some(rgb) = self.last_rgb.clone() {
+                            let (crop, body_mask_data) =
+                                self.get_inference_results(&rgb);
+
+                            let feather = feather_px(self.feather_pct, self.diameter);
+                            let body_mask_ref = body_mask_data
+                                .as_ref()
+                                .map(|d| (d.as_slice(), 256u32, 256u32));
+                            let processed = process_frame(
+                                &rgb,
+                                self.diameter,
+                                feather,
+                                self.feather_color,
+                                crop,
+                                body_mask_ref,
+                            );
                             self.current_handle = Some(image::Handle::from_rgba(
                                 self.diameter,
                                 self.diameter,
@@ -224,6 +293,26 @@ impl App {
             }
         }
     }
+
+    /// Poll the inference thread for face/body results and compute crop + body mask.
+    fn get_inference_results(
+        &mut self,
+        frame: &::image::RgbImage,
+    ) -> (Option<(u32, u32, u32, u32)>, Option<Vec<f32>>) {
+        let mut crop = None;
+        let mut body_mask_data = None;
+
+        if let Some(ref mut inference) = self.inference {
+            if let Some(result) = inference.poll() {
+                crop = result.face_center.map(|(cx, cy)| {
+                    face_crop(frame.width(), frame.height(), cx, cy, self.crop_zoom)
+                });
+                body_mask_data = result.body_mask.clone();
+            }
+        }
+
+        (crop, body_mask_data)
+    }
 }
 
 fn spawn_socket_listener() -> Receiver<()> {
@@ -267,7 +356,10 @@ mod tests {
             current_handle: None,
             last_rgb: None,
             diameter: 300,
-            feather: 20,
+            feather_pct: 10.0,
+            feather_color: FeatherColor::Black,
+            crop_zoom: 0.6,
+            inference: None,
             margin_left: 50,
             margin_top: 80,
             cursor_position: Point::ORIGIN,

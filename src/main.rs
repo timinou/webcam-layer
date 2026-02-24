@@ -1,5 +1,9 @@
 mod app;
+mod body_segmentation;
 mod camera;
+mod face_detection;
+mod inference;
+mod inference_thread;
 mod processing;
 
 use app::{App, AppFlags};
@@ -8,6 +12,7 @@ use iced_layershell::reexport::{Anchor, KeyboardInteractivity, Layer};
 use iced_layershell::settings::LayerShellSettings;
 use iced_layershell::Application;
 use iced_layershell::settings::Settings;
+use processing::FeatherColor;
 use std::io::Write;
 use std::os::unix::net::UnixStream;
 
@@ -27,9 +32,25 @@ struct Cli {
     #[arg(long, default_value_t = 200)]
     size: u32,
 
-    /// Feather width in pixels
-    #[arg(long, default_value_t = 15)]
-    feather: u32,
+    /// Feather width as % of diameter
+    #[arg(long, default_value_t = 8.0)]
+    feather: f32,
+
+    /// Feather color: "black" or "transparent"
+    #[arg(long, default_value = "black")]
+    feather_color: String,
+
+    /// Enable face-centered cropping
+    #[arg(long)]
+    face_detect: bool,
+
+    /// Crop fraction of frame for face centering
+    #[arg(long, default_value_t = 0.6)]
+    crop_zoom: f32,
+
+    /// Enable body-edge feathering
+    #[arg(long)]
+    body_feather: bool,
 }
 
 #[derive(Subcommand)]
@@ -43,6 +64,13 @@ fn parse_device_index(device: &str) -> u32 {
         .strip_prefix("/dev/video")
         .and_then(|s| s.parse().ok())
         .unwrap_or(0)
+}
+
+fn parse_feather_color(s: &str) -> FeatherColor {
+    match s {
+        "transparent" => FeatherColor::Transparent,
+        _ => FeatherColor::Black,
+    }
 }
 
 fn send_toggle() {
@@ -70,7 +98,11 @@ fn main() -> Result<(), iced_layershell::Error> {
             let flags = AppFlags {
                 device_index: parse_device_index(&cli.device),
                 diameter: cli.size,
-                feather: cli.feather,
+                feather_pct: cli.feather.clamp(0.0, 50.0),
+                feather_color: parse_feather_color(&cli.feather_color),
+                face_detect: cli.face_detect,
+                crop_zoom: cli.crop_zoom,
+                body_feather: cli.body_feather,
             };
             let diameter = flags.diameter;
 
