@@ -1,0 +1,18 @@
+[package]
+name = "webcam-layer"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+iced = { version = "0.13", features = ["image", "tokio"] }
+iced_layershell = "0.13"
+nokhwa = { version = "0.10", features = ["input-native"] }
+image = "0.25"
+clap = { version = "4", features = ["derive"] }
+
+[patch.crates-io]
+iced_layershell = { path = "patches/iced_layershell" }
+
+# Keep debug builds fast — optimize heavy deps (image, wgpu) but not our code
+[profile.dev.package."*"]
+opt-level = 2
